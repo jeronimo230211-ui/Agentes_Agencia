@@ -40,6 +40,22 @@ export async function GET(_req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: status === 404 ? 'Producto no encontrado' : error.message }, { status })
   }
 
+  // BUG-301: mismo criterio que ficha-pdf/route.ts -- una ficha en borrador
+  // (o sin estado aún) todavía la está revisando operaciones/admin antes de
+  // aprobarla, así que cualquier otro rol con sesión (analista, diseñadora)
+  // puede ver el producto, pero no el contenido de esa ficha sin aprobar.
+  // Antes este GET no tenía ningún chequeo de rol y devolvía la ficha
+  // completa a cualquiera con sesión, inconsistente con el PDF.
+  if (data.ficha_tecnica_estado !== 'aprobada') {
+    const { data: usuario } = await supabase.from('usuarios').select('rol').eq('id', session.user.id).single()
+    const esOperacionesOAdmin = Boolean(usuario && ['operaciones', 'admin'].includes(usuario.rol))
+    if (!esOperacionesOAdmin) {
+      data.ficha_tecnica = null
+      data.descripcion_larga_es = null
+      data.descripcion_larga_en = null
+    }
+  }
+
   return NextResponse.json({ data })
 }
 

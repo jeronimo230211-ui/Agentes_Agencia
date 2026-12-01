@@ -460,6 +460,13 @@ export default function CatalogoDetalleProductoPage({ params }: { params: { id: 
             )}
           </div>
 
+          {/* BUG-302: igual que en /solicitud/[token]/producto/[id] -- la
+              barra de arriba es "fixed" y no ocupa espacio real en el flujo,
+              así que sin este espaciador "Key Specifications" queda pegado
+              justo debajo y la barra lo tapa al cargar en productos con
+              contenido corto. Mismo alto que pb-24 del contenedor raíz. */}
+          <div className="h-24 lg:hidden" aria-hidden="true" />
+
           <EspecificacionesPrincipales
             colorVariante={producto.color_variante}
             dimensiones={dimTexto}

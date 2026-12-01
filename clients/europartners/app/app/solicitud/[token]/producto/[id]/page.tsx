@@ -261,6 +261,15 @@ export default function ProductoPublicoPage({ params }: { params: { token: strin
               )}
             </div>
 
+            {/* BUG-302: la barra de arriba es "fixed" -- no ocupa espacio real
+                en el flujo (solo pb-28 del contenedor raíz, que únicamente
+                protege el FINAL de toda la página). Sin este espaciador, en
+                productos con descripción/specs cortas, "Key Specifications"
+                queda pegado justo debajo y la barra lo tapa al cargar. Mismo
+                alto que pb-28 (112px) a propósito: cubre también el caso con
+                el badge "In your order" visible (barra un poco más alta). */}
+            <div className="h-28 lg:hidden" aria-hidden="true" />
+
             <EspecificacionesPrincipales
               titulo={idioma === 'es' ? 'Especificaciones principales' : 'Key specifications'}
               colorVariante={producto.color_variante}
