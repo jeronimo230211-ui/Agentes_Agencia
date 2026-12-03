@@ -7,7 +7,7 @@ import { useState, useEffect } from 'react'
 import {
   LayoutDashboard, BookOpen, Wallet, Package,
   CheckSquare, History, Receipt, LogOut, ClipboardList, Inbox, Ship, BarChart3, Container,
-  ChevronDown, Users, Truck, Database,
+  ChevronDown, Users, Truck, Database, ListChecks,
 } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import type { Usuario } from '@/types/europartners'
@@ -73,6 +73,11 @@ const navCategories: NavCategory[] = [
       // /reportes a nivel de API (admin + analista, ver /api/reportes/tiempos-por-usuario).
       { href: '/finanzas', label: 'Finanzas', icon: Wallet, roles: ['admin', 'analista'], badge: 'nuevo' },
       { href: '/reportes', label: 'Reportes', icon: BarChart3, roles: ['admin', 'analista', 'diseñadora'] },
+      // Revisión de proformas atrasadas (enviada/aprobada 2024-2026 nunca
+      // cerradas) -- mismo rango de rol que el tile "Excepciones de
+      // facturación" (admin + analista + operaciones): Deisy es quien hace
+      // buena parte de esta revisión junto con Marta. Ver migración 035.
+      { href: '/revision-atrasadas', label: 'Rev. Atrasadas', icon: ListChecks, roles: ['admin', 'analista', 'operaciones'], badge: 'nuevo' },
     ],
   },
 ]
