@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createRouteHandlerClient } from '@supabase/auth-helpers-nextjs'
 import { cookies } from 'next/headers'
+import { esColumnaInexistente } from '@/lib/migracionPendiente'
 
 export async function GET(req: NextRequest) {
   const supabase = createRouteHandlerClient({ cookies })
@@ -67,11 +68,25 @@ export async function POST(req: NextRequest) {
 
   if (existente) return NextResponse.json({ error: 'Esta proforma ya tiene un despacho creado' }, { status: 400 })
 
-  const { data, error } = await supabase
+  // Quién creó el despacho, para el trigger de auditoría (migración 034,
+  // fase 2 de la 030). Mismo patrón que clientes/productos.
+  let { data, error } = await supabase
     .from('despachos')
-    .insert({ proforma_id, estado: 'preparando' })
+    .insert({ proforma_id, estado: 'preparando', actualizado_por: session.user.id })
     .select(`*, proforma:proformas(id, numero, cliente:clientes(nombre))`)
     .single()
+
+  // La migración 034 todavía no se ha corrido en producción al momento de
+  // escribir esto -- si la columna `actualizado_por` no existe aún, reintenta
+  // sin ella. Crear el despacho (la operación real) nunca debe fallar por un
+  // dato de auditoría que es "nice to have".
+  if (error && esColumnaInexistente(error)) {
+    ;({ data, error } = await supabase
+      .from('despachos')
+      .insert({ proforma_id, estado: 'preparando' })
+      .select(`*, proforma:proformas(id, numero, cliente:clientes(nombre))`)
+      .single())
+  }
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   return NextResponse.json({ data }, { status: 201 })
