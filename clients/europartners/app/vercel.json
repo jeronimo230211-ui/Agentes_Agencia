@@ -1,5 +1,7 @@
 {
   "crons": [
-    { "path": "/api/cron/backup", "schedule": "0 8 * * *" }
+    { "path": "/api/cron/backup", "schedule": "0 8 * * *" },
+    { "path": "/api/cron/reporte-semanal", "schedule": "0 13 * * 1" },
+    { "path": "/api/cron/reporte-uso-interno", "schedule": "0 13 * * 1" }
   ]
 }

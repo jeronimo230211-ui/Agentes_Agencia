@@ -1,6 +1,7 @@
 import { Resend } from 'resend'
 import type { Proforma } from '@/types/europartners'
 import { formatUSD } from './precio'
+import { formatFechaEs } from './fechas'
 
 // Auditoría de seguridad oct-2026: estos emails se construyen con strings HTML
 // a mano (no JSX/React, que escapa solo) e interpolan texto que en varios
@@ -471,6 +472,193 @@ export async function enviarProformasCliente(items: ProformaLote[]): Promise<voi
     attachments,
   })
 
+  if (error) throw new Error(error.message)
+}
+
+// ── Correo semanal de operación (lunes 8am Bogotá, ver /api/cron/reporte-semanal) ──
+// Destinatarios van TODOS en "to" (un solo envío, un solo Resend call) -- es
+// un reporte interno de equipo, no hay motivo para ocultarse entre sí quién
+// más lo recibe (a diferencia de los correos a cliente, que sí van 1 a 1).
+export interface ReporteSemanalDatos {
+  semana: { inicio: string; fin: string }
+  semanaAnterior: { inicio: string; fin: string }
+  facturacionSemanaUsd: number
+  facturacionSemanaAnteriorUsd: number
+  clienteTop: { nombre: string; montoUsd: number } | null
+  pctFichasAprobadas: number
+  fichasAprobadasN: number
+  fichasTotalN: number
+  clientesSinActividad: { nombre: string; ultimaFecha: string | null }[]
+  alertaUrgente: { mensaje: string } | null
+}
+
+export async function enviarReporteSemanal(destinatarios: string[], datos: ReporteSemanalDatos): Promise<void> {
+  const {
+    semana, semanaAnterior, facturacionSemanaUsd, facturacionSemanaAnteriorUsd,
+    clienteTop, pctFichasAprobadas, fichasAprobadasN, fichasTotalN, clientesSinActividad, alertaUrgente,
+  } = datos
+
+  const variacionUsd = facturacionSemanaUsd - facturacionSemanaAnteriorUsd
+  const variacionPct = facturacionSemanaAnteriorUsd > 0
+    ? Math.round((variacionUsd / facturacionSemanaAnteriorUsd) * 1000) / 10
+    : null
+  const subeOBaja = variacionUsd >= 0 ? '▲' : '▼'
+  const colorVariacion = variacionUsd >= 0 ? '#16a34a' : '#dc2626'
+
+  const filasClientesSinActividad = clientesSinActividad.slice(0, 15).map(c => `
+    <tr>
+      <td style="padding:4px 8px;border-bottom:1px solid #eee">${escapeHtml(c.nombre)}</td>
+      <td style="padding:4px 8px;border-bottom:1px solid #eee;color:#6b7280">${c.ultimaFecha ? `Última proforma: ${escapeHtml(formatFechaEs(c.ultimaFecha))}` : 'Nunca ha tenido una proforma'}</td>
+    </tr>`).join('')
+
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto">
+      <div style="background:#162373;padding:20px;text-align:center">
+        <h1 style="color:#ffffff;margin:0;font-size:20px">Europartners</h1>
+        <p style="color:white;margin:4px 0 0;font-size:13px">Reporte semanal de operación</p>
+      </div>
+      <div style="padding:24px;background:#f9fafb">
+        <p style="color:#6b7280;margin:0 0 20px;font-size:13px">
+          Semana del ${escapeHtml(formatFechaEs(semana.inicio))} al ${escapeHtml(formatFechaEs(semana.fin))}
+        </p>
+
+        ${alertaUrgente ? `
+        <div style="background:#fef2f2;border-left:4px solid #dc2626;border-radius:4px;padding:14px 16px;margin-bottom:20px">
+          <p style="color:#991b1b;margin:0 0 4px;font-size:12px;font-weight:bold;text-transform:uppercase">Alerta</p>
+          <p style="color:#162373;margin:0;font-size:14px">${escapeHtml(alertaUrgente.mensaje)}</p>
+        </div>` : ''}
+
+        <div style="background:white;border:1px solid #e5e7eb;border-radius:8px;padding:18px;margin-bottom:16px">
+          <p style="color:#6b7280;margin:0 0 4px;font-size:12px;text-transform:uppercase">Facturación de la semana</p>
+          <p style="color:#162373;margin:0 0 6px;font-size:26px;font-weight:bold">${formatUSD(facturacionSemanaUsd)}</p>
+          <p style="margin:0;font-size:13px;color:${colorVariacion}">
+            ${subeOBaja} ${variacionPct != null ? `${Math.abs(variacionPct)}%` : formatUSD(Math.abs(variacionUsd))}
+            vs. semana anterior (${formatUSD(facturacionSemanaAnteriorUsd)}, ${escapeHtml(formatFechaEs(semanaAnterior.inicio))}–${escapeHtml(formatFechaEs(semanaAnterior.fin))})
+          </p>
+        </div>
+
+        <div style="background:white;border:1px solid #e5e7eb;border-radius:8px;padding:18px;margin-bottom:16px">
+          <p style="color:#6b7280;margin:0 0 4px;font-size:12px;text-transform:uppercase">Cliente top de la semana</p>
+          ${clienteTop
+            ? `<p style="color:#162373;margin:0;font-size:16px;font-weight:bold">${escapeHtml(clienteTop.nombre)} — ${formatUSD(clienteTop.montoUsd)}</p>`
+            : `<p style="color:#9ca3af;margin:0;font-size:14px">Ninguna proforma enviada o facturada esta semana.</p>`}
+        </div>
+
+        <div style="background:white;border:1px solid #e5e7eb;border-radius:8px;padding:18px;margin-bottom:16px">
+          <p style="color:#6b7280;margin:0 0 4px;font-size:12px;text-transform:uppercase">Catálogo con ficha técnica aprobada</p>
+          <p style="color:#162373;margin:0;font-size:16px;font-weight:bold">${pctFichasAprobadas}% <span style="color:#6b7280;font-weight:normal;font-size:13px">(${fichasAprobadasN} de ${fichasTotalN} productos activos)</span></p>
+        </div>
+
+        <div style="background:white;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden">
+          <p style="color:#6b7280;margin:0;padding:18px 18px 8px;font-size:12px;text-transform:uppercase">Clientes sin actividad en 90 días ${clientesSinActividad.length > 0 ? `(${clientesSinActividad.length})` : ''}</p>
+          ${clientesSinActividad.length > 0
+            ? `<table style="width:100%;border-collapse:collapse;font-size:13px"><tbody>${filasClientesSinActividad}</tbody></table>
+               ${clientesSinActividad.length > 15 ? `<p style="color:#9ca3af;font-size:12px;padding:8px 18px;margin:0">+${clientesSinActividad.length - 15} más — ver en el sistema.</p>` : ''}`
+            : `<p style="color:#9ca3af;margin:0;padding:0 18px 18px;font-size:14px">Ninguno — todos los clientes activos tuvieron movimiento en los últimos 90 días.</p>`}
+        </div>
+      </div>
+    </div>
+  `
+
+  const { error } = await resend.emails.send({
+    from: FROM,
+    to: destinatarios,
+    subject: `Reporte semanal Europartners — ${formatFechaEs(semana.inicio)} al ${formatFechaEs(semana.fin)}`,
+    html,
+  })
+  if (error) throw new Error(error.message)
+}
+
+// ── Correo semanal de uso interno del aplicativo (ver /api/cron/reporte-uso-interno) ──
+// Fuente: vista `actividad_interna_v` (migración 034) -- una fila por usuario.
+export interface ActividadInternaRow {
+  usuario_id: string
+  nombre: string
+  rol: string
+  activo: boolean
+  ultimo_acceso: string | null
+  dias_activos_30d: number
+  proformas_creadas_total: number
+  proformas_creadas_30d: number
+  transiciones_proforma_total: number
+  transiciones_proforma_30d: number
+  cambios_despachos_total: number
+}
+
+export async function enviarReporteUsoInterno(destinatarios: string[], filas: ActividadInternaRow[]): Promise<void> {
+  // "Fantasma" = tiene cuenta activa pero nunca ha accedido NI dejado ningún
+  // rastro de actividad -- distinto de "entró pero no hizo nada", que sí
+  // cuenta como uso real (aunque sea solo consulta).
+  const esFantasma = (f: ActividadInternaRow) =>
+    f.activo && !f.ultimo_acceso && f.proformas_creadas_total === 0 && f.transiciones_proforma_total === 0 && f.cambios_despachos_total === 0
+
+  const filasOrdenadas = [...filas]
+    .filter(f => f.activo)
+    .sort((a, b) => (b.dias_activos_30d - a.dias_activos_30d))
+
+  const filasHtml = filasOrdenadas.map(f => {
+    const fantasma = esFantasma(f)
+    return `
+      <tr style="${fantasma ? 'background:#fef2f2' : ''}">
+        <td style="padding:8px;border-bottom:1px solid #eee">${escapeHtml(f.nombre)}${fantasma ? ' <span style="color:#dc2626;font-size:11px;font-weight:bold">● SIN ACTIVIDAD</span>' : ''}</td>
+        <td style="padding:8px;border-bottom:1px solid #eee;color:#6b7280;text-transform:capitalize">${escapeHtml(f.rol)}</td>
+        <td style="padding:8px;border-bottom:1px solid #eee;text-align:center">${f.ultimo_acceso ? escapeHtml(formatFechaEs(f.ultimo_acceso)) : '—'}</td>
+        <td style="padding:8px;border-bottom:1px solid #eee;text-align:center">${f.dias_activos_30d}</td>
+        <td style="padding:8px;border-bottom:1px solid #eee;text-align:center">${f.proformas_creadas_30d}</td>
+        <td style="padding:8px;border-bottom:1px solid #eee;text-align:center">${f.transiciones_proforma_30d}</td>
+        <td style="padding:8px;border-bottom:1px solid #eee;text-align:center">${f.cambios_despachos_total}</td>
+      </tr>`
+  }).join('')
+
+  const nFantasmas = filasOrdenadas.filter(esFantasma).length
+  const hoyEs = formatFechaEs(new Date().toISOString().slice(0, 10))
+
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:680px;margin:0 auto">
+      <div style="background:#162373;padding:20px;text-align:center">
+        <h1 style="color:#ffffff;margin:0;font-size:20px">Europartners</h1>
+        <p style="color:white;margin:4px 0 0;font-size:13px">Uso interno del aplicativo</p>
+      </div>
+      <div style="padding:24px;background:#f9fafb">
+        <p style="color:#6b7280;margin:0 0 16px;font-size:13px">Corte al ${escapeHtml(hoyEs)}</p>
+
+        ${nFantasmas > 0 ? `
+        <div style="background:#fef2f2;border-left:4px solid #dc2626;border-radius:4px;padding:14px 16px;margin-bottom:20px">
+          <p style="color:#991b1b;margin:0;font-size:14px">
+            ${nFantasmas} usuario${nFantasmas !== 1 ? 's' : ''} activo${nFantasmas !== 1 ? 's' : ''} con acceso al sistema pero sin ningún rastro de uso (marcado${nFantasmas !== 1 ? 's' : ''} abajo).
+          </p>
+        </div>` : ''}
+
+        <div style="background:white;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden">
+          <table style="width:100%;border-collapse:collapse;font-size:13px">
+            <thead>
+              <tr style="background:#162373;color:white">
+                <th style="padding:8px;text-align:left">Usuario</th>
+                <th style="padding:8px;text-align:left">Rol</th>
+                <th style="padding:8px;text-align:center">Último acceso</th>
+                <th style="padding:8px;text-align:center">Días activos (30d)</th>
+                <th style="padding:8px;text-align:center">Proformas creadas (30d)</th>
+                <th style="padding:8px;text-align:center">Transiciones (30d)</th>
+                <th style="padding:8px;text-align:center">Despachos tocados</th>
+              </tr>
+            </thead>
+            <tbody>${filasHtml}</tbody>
+          </table>
+        </div>
+        <p style="color:#9ca3af;font-size:11px;margin-top:16px">
+          "Proformas creadas" excluye las importadas del histórico de Excel (no pasaron por la app).
+          "Transiciones" cuenta aprobar/rechazar/enviar/anular/etc. que el usuario ejecutó sobre una proforma.
+        </p>
+      </div>
+    </div>
+  `
+
+  const { error } = await resend.emails.send({
+    from: FROM,
+    to: destinatarios,
+    subject: `Uso interno del aplicativo — ${hoyEs}`,
+    html,
+  })
   if (error) throw new Error(error.message)
 }
 
