@@ -2,9 +2,10 @@
 
 import { useState, useEffect, useMemo } from 'react'
 import Link from 'next/link'
+import * as XLSX from 'xlsx'
 import {
   ListChecks, RefreshCw, CheckCircle2, Clock, Receipt, Ban, Send,
-  CheckCircle, TrendingUp, CalendarClock, AlertTriangle, ChevronDown,
+  CheckCircle, TrendingUp, CalendarClock, AlertTriangle, ChevronDown, Download,
 } from 'lucide-react'
 import { formatUSD } from '@/lib/precio'
 import Badge, { type BadgeVariant } from '@/components/ui/Badge'
@@ -32,6 +33,9 @@ interface ResueltaItem {
   estado_actual: string
   tipo_resolucion: 'facturada' | 'anulada' | null
   total_cif_usd: number | null
+  total_fob_usd: number | null
+  detectada_en: string
+  dias_desde_deteccion: number
 }
 interface Proyeccion {
   dias_necesarios: number | null
@@ -66,6 +70,87 @@ function fechaCorta(iso: string | null) {
   if (!iso) return '—'
   const [y, m, d] = iso.slice(0, 10).split('-')
   return `${d} ${MESES[parseInt(m) - 1]} ${y}`
+}
+
+// Mismo criterio que /api/proformas/export (totalPf): cada proforma solo
+// trae lleno el total del incoterm con el que se cotizó (CIF o FOB), nunca
+// ambos a la vez -- se muestra el que exista.
+function valorUsd(item: { total_cif_usd: number | null; total_fob_usd: number | null }) {
+  return item.total_cif_usd ?? item.total_fob_usd ?? null
+}
+
+const ENC_EXCEL = [
+  'Proforma', 'Cliente', 'Fecha', 'Valor (USD)', 'Estado original',
+  'Estado actual', 'Resuelta', 'Tipo de resolución', 'Días desde que se detectó',
+]
+
+// Exporta exactamente lo que ya trajo /api/revision-atrasadas (pendientes +
+// resueltas, las 91 -- no solo el tab activo en pantalla) sin recalcular
+// nada: toda la lógica de ritmo/proyección sigue viviendo solo en la API.
+function construirFilasExcel(datos: Respuesta): (string | number)[][] {
+  const filas: (string | number)[][] = []
+
+  for (const grupo of datos.pendientes_por_cliente) {
+    for (const item of grupo.items) {
+      filas.push([
+        item.numero,
+        grupo.cliente_nombre,
+        fechaCorta(item.fecha),
+        valorUsd(item) ?? '',
+        item.estado_original,
+        item.estado_actual,
+        'No',
+        '-',
+        item.dias_desde_deteccion,
+      ])
+    }
+  }
+
+  for (const item of datos.resueltas) {
+    filas.push([
+      item.numero,
+      item.cliente_nombre ?? '(sin cliente)',
+      fechaCorta(item.fecha),
+      valorUsd(item) ?? '',
+      item.estado_original,
+      item.estado_actual,
+      'Sí',
+      item.tipo_resolucion === 'facturada' ? 'Facturada' : item.tipo_resolucion === 'anulada' ? 'Anulada' : '-',
+      item.dias_desde_deteccion,
+    ])
+  }
+
+  return filas
+}
+
+function descargarExcel(datos: Respuesta) {
+  const filas = construirFilasExcel(datos)
+  const ws = XLSX.utils.aoa_to_sheet([ENC_EXCEL, ...filas])
+  ws['!cols'] = [
+    { wch: 11 }, { wch: 24 }, { wch: 12 }, { wch: 13 }, { wch: 14 },
+    { wch: 14 }, { wch: 9 }, { wch: 16 }, { wch: 14 },
+  ]
+  ws['!freeze'] = { xSplit: 0, ySplit: 1 }
+  for (let c = 0; c < ENC_EXCEL.length; c++) {
+    const addr = XLSX.utils.encode_cell({ r: 0, c })
+    if (ws[addr]) {
+      ws[addr].s = {
+        font: { bold: true, color: { rgb: 'FFFFFF' }, sz: 10 },
+        fill: { fgColor: { rgb: '1E3A5F' } },
+        alignment: { horizontal: 'center' },
+      }
+    }
+  }
+  filas.forEach((_, i) => {
+    const addr = XLSX.utils.encode_cell({ r: i + 1, c: 3 })
+    if (typeof ws[addr]?.v === 'number') ws[addr].z = '#,##0.00'
+  })
+
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, ws, 'Proformas atrasadas')
+  // Fecha de negocio (America/Bogota) ya calculada por la API -- no usar la
+  // fecha local del navegador (regla de zona horaria de la agencia).
+  XLSX.writeFile(wb, `revision-proformas-atrasadas-${datos.resumen.hoy}.xlsx`)
 }
 
 const ESTADO_STYLE: Record<string, { variant: BadgeVariant; icon: React.ReactNode }> = {
@@ -138,14 +223,25 @@ export default function RevisionAtrasadasPage() {
             anular, etc.).
           </p>
         </div>
-        <button
-          onClick={cargar}
-          disabled={cargando}
-          className="flex items-center gap-2 text-sm text-text-muted hover:text-text px-3 py-2.5 rounded-lg border border-border bg-bg-surface disabled:opacity-50 min-h-[44px]"
-        >
-          <RefreshCw size={16} className={cargando ? 'animate-spin' : ''} />
-          Actualizar
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          {datos && datos.resumen.total > 0 && (
+            <button
+              onClick={() => descargarExcel(datos)}
+              className="flex items-center gap-2 text-sm text-text-muted hover:text-text px-3 py-2.5 rounded-lg border border-border bg-bg-surface min-h-[44px]"
+            >
+              <Download size={16} />
+              Descargar Excel
+            </button>
+          )}
+          <button
+            onClick={cargar}
+            disabled={cargando}
+            className="flex items-center gap-2 text-sm text-text-muted hover:text-text px-3 py-2.5 rounded-lg border border-border bg-bg-surface disabled:opacity-50 min-h-[44px]"
+          >
+            <RefreshCw size={16} className={cargando ? 'animate-spin' : ''} />
+            Actualizar
+          </button>
+        </div>
       </div>
 
       {cargando && !datos ? (

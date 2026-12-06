@@ -190,6 +190,12 @@ export async function GET() {
   // no existe en esta vista (no se expuso a propósito, ver migración 035),
   // así que se ordena por `fecha` de la proforma descendente como mejor
   // proxy disponible sin agregar una columna nueva solo para esto. ────────
+  // total_fob_usd/detectada_en/dias_desde_deteccion se agregan acá (2026-12-03)
+  // solo para el export a Excel -- son datos que la vista ya trae para toda
+  // fila (ver bloque de pendientes arriba), no se toca ningún cálculo de
+  // ritmo/proyección existente, solo se exponen los mismos campos que ya
+  // usan las pendientes para que el Excel tenga valor FOB y antigüedad de
+  // las 91 proformas, no solo de las pendientes.
   const resueltasOrdenadas = [...resueltas]
     .sort((a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0))
     .map(f => ({
@@ -201,6 +207,9 @@ export async function GET() {
       estado_actual: f.estado_actual,
       tipo_resolucion: f.tipo_resolucion,
       total_cif_usd: f.total_cif_usd,
+      total_fob_usd: f.total_fob_usd,
+      detectada_en: f.detectada_en,
+      dias_desde_deteccion: diasEntre(fechaBogota(f.detectada_en), hoyISO),
     }))
 
   return NextResponse.json({
