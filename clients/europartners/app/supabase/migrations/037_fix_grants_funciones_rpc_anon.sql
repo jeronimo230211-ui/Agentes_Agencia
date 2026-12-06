@@ -1,0 +1,99 @@
+-- ══════════════════════════════════════════════════════════════
+-- MIGRACIÓN 037 — Corrige el bloqueo de EXECUTE de las funciones RPC
+-- de servidor (aplicar_precios_china, snapshot_lineas_proforma_enviada)
+-- Incremental, no destructiva — ver nota en migración 001.
+--
+-- ── Contexto / cómo se encontró ──────────────────────────────────
+-- Al verificar que la migración 036 (aplicar_precios_china) había quedado
+-- bien aplicada, se probó -- de forma SOLO LECTURA / sin mutar nada real,
+-- llamando ambas funciones con argumentos que su propio código trata como
+-- no-op garantizado (p_cambios = [] en 036; un p_proforma_id inexistente
+-- en 033, que borra 0 filas e inserta 0 filas) -- si la función respondía
+-- con error de permiso al usar la clave pública (anon/publishable) del
+-- proyecto. Resultado: NO dio error de permiso. Se repitió la misma prueba
+-- contra `snapshot_lineas_proforma_enviada` (migración 033, que usa
+-- exactamente el mismo patrón de bloqueo) para descartar que fuera un
+-- problema solo de la 036 -- tampoco dio error. Las dos funciones de este
+-- repo que usan el patrón `revoke execute ... from public` están
+-- igualmente afectadas.
+--
+-- ── Causa raíz ────────────────────────────────────────────────────
+-- `revoke execute on function X from public` quita el privilegio otorgado
+-- al pseudo-rol PUBLIC (el default que Postgres otorga automáticamente al
+-- crear cualquier función). Pero Supabase, en la configuración estándar de
+-- cada proyecto, otorga EXECUTE sobre TODAS las funciones del schema
+-- `public` directamente a los roles `anon` y `authenticated` (vía
+-- `alter default privileges`), no a través de PUBLIC. Un `revoke ... from
+-- public` no toca ese grant directo -- hay que revocarlo explícitamente de
+-- `anon` y `authenticated` también. Mismo tipo de confusión que ya documentó
+-- la migración 023 para las vistas (SECURITY DEFINER se salta RLS) -- otra
+-- capa de Postgres/Supabase donde el default "parece" restringido y no lo
+-- está.
+--
+-- ── Impacto real hoy (por qué no es ya un incidente) ────────────────
+-- Ninguna de las dos funciones es `security definer` -- corren con los
+-- privilegios del rol que llama (invoker rights), así que lo que de verdad
+-- decide si pueden escribir es el RLS de las tablas que tocan:
+--   - aplicar_precios_china  -> escribe en `productos`, que solo tiene
+--     policies `read_auth` (authenticated, solo lectura) y `service_all`
+--     (service_role) -- `anon` no tiene ninguna policy de escritura.
+--   - snapshot_lineas_proforma_enviada -> borra/inserta en
+--     `proforma_lineas_snapshot`, mismo patrón (`read_auth` + `service_all`,
+--     migración 033) -- `anon` tampoco tiene policy de escritura ahí.
+-- Por eso una llamada real de `anon` con datos reales terminaría en
+-- "0 filas afectadas" y la propia función aborta con `raise exception`
+-- (o, en el caso de snapshot, un insert que no inserta nada porque el
+-- select de origen también requiere `authenticated`). Verificado sin
+-- mutar nada real -- no hay evidencia de que se haya explotado.
+-- Aun así, es un control de seguridad roto: el diseño de ambas funciones
+-- (ver sus cabeceras) depende de que el bloqueo de EXECUTE sea la barrera,
+-- no el RLS de las tablas de abajo -- si algún día se agrega una policy de
+-- escritura más permisiva en `productos` o `proforma_lineas_snapshot` (por
+-- ejemplo, para una pantalla nueva), este hueco se vuelve explotable de
+-- inmediato sin que nadie lo note, porque todos asumen que el EXECUTE ya
+-- estaba cerrado.
+--
+-- ── Qué hace esta migración ─────────────────────────────────────────
+-- Repite el revoke/grant de 033 y 036 incluyendo explícitamente `anon` y
+-- `authenticated`, no solo `public`. Patrón a seguir de aquí en adelante
+-- para toda función nueva de este tipo en este repo:
+--
+--    revoke execute on function public.mi_funcion(...) from public, anon, authenticated;
+--    grant  execute on function public.mi_funcion(...) to service_role;
+--
+-- ── Impacto en la app ────────────────────────────────────────────────
+-- Ninguno sobre el funcionamiento normal: ambas funciones solo se llaman
+-- hoy desde endpoints de servidor con el cliente admin (service_role) --
+-- app/api/catalogo/precios-china/aplicar/route.ts y
+-- app/api/proformas/[id]/enviar-cliente/route.ts. Ese uso sigue
+-- funcionando exactamente igual; lo único que cambia es que `anon` y
+-- `authenticated` dejan de poder invocarlas directo contra PostgREST.
+--
+-- ── Cómo verificar (Jerónimo, en el SQL Editor de Supabase) ───────────
+-- 1. Abre el SQL Editor del proyecto Europartners.
+-- 2. Pega este archivo completo (037_fix_grants_funciones_rpc_anon.sql) → Run.
+-- 3. Confirma los grants actuales (debe aparecer SOLO service_role en las
+--    dos funciones; si aparece anon o authenticated, algo no se aplicó):
+--
+--    select routine_name, grantee, privilege_type
+--    from information_schema.routine_privileges
+--    where routine_name in ('aplicar_precios_china', 'snapshot_lineas_proforma_enviada')
+--    order by routine_name, grantee;
+--
+-- 4. (Opcional, confirma el fix desde afuera) Con la clave pública/anon del
+--    proyecto (NEXT_PUBLIC_SUPABASE_ANON_KEY), probar en una terminal:
+--
+--      curl -X POST 'https://<tu-proyecto>.supabase.co/rest/v1/rpc/aplicar_precios_china' \
+--        -H "apikey: <anon key>" -H "Authorization: Bearer <anon key>" \
+--        -H "Content-Type: application/json" \
+--        -d '{"p_cambios": [], "p_actor_id": null, "p_fecha": "2026-12-06"}'
+--
+--    -- esperado AHORA: HTTP 401/403 con mensaje de permiso denegado (antes
+--    -- de esta migración, devolvía 200 con el valor 0).
+-- ══════════════════════════════════════════════════════════════
+
+revoke execute on function public.aplicar_precios_china(jsonb, uuid, date) from public, anon, authenticated;
+grant execute on function public.aplicar_precios_china(jsonb, uuid, date) to service_role;
+
+revoke execute on function public.snapshot_lineas_proforma_enviada(uuid) from public, anon, authenticated;
+grant execute on function public.snapshot_lineas_proforma_enviada(uuid) to service_role;

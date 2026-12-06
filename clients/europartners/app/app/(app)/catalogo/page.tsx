@@ -2,9 +2,11 @@
 
 import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
-import { Search, Filter, RefreshCw, Package, Plus, Eye, EyeOff } from 'lucide-react'
+import Link from 'next/link'
+import { Search, Filter, RefreshCw, Package, Plus, Eye, EyeOff, DollarSign } from 'lucide-react'
 import { formatUSD } from '@/lib/precio'
 import { useRol } from '@/lib/useRol'
+import { ROLES_PRECIOS_CHINA } from '@/lib/preciosChinaImport'
 import NuevoProductoModal from '@/components/NuevoProductoModal'
 import Paginacion from '@/components/Paginacion'
 
@@ -107,7 +109,12 @@ function ProductCard({ p, onClick }: { p: Producto; onClick: () => void }) {
 
 export default function CatalogoPage() {
   const router = useRouter()
-  const { puedeEditar } = useRol()
+  const { rol, puedeEditar } = useRol()
+  // Distinto de `puedeEditar` (solo operaciones/admin): este importador
+  // también lo usa Emily (analista) para cargar la lista de precios de
+  // fábrica -- mismo criterio de acceso que /revision-atrasadas. Se oculta
+  // para diseñadora (y para cualquiera sin rol resuelto todavía).
+  const puedeActualizarPrecios = !!rol && ROLES_PRECIOS_CHINA.includes(rol)
   const [productos, setProductos]   = useState<Producto[]>([])
   const [categorias, setCategorias] = useState<Categoria[]>([])
   const [cargando, setCargando]     = useState(true)
@@ -200,15 +207,29 @@ export default function CatalogoPage() {
             {cargando ? 'Cargando...' : `${total} referencia${total !== 1 ? 's' : ''}`}
           </p>
         </div>
-        {puedeEditar && (
-          // Única acción primaria de esta pantalla -- bg-action-primary (indigo).
-          <button
-            onClick={() => setMostrarNuevo(true)}
-            className="flex items-center gap-1.5 text-button text-on-action-primary bg-action-primary hover:bg-action-primary-hover px-4 py-2 rounded-lg flex-none"
-          >
-            <Plus size={16} /> Nuevo producto
-          </button>
-        )}
+        <div className="flex items-center gap-2 flex-wrap">
+          {puedeActualizarPrecios && (
+            // Acción secundaria (borde, no relleno) -- la primaria sigue
+            // siendo "Nuevo producto". Entrada a /catalogo/precios-china
+            // (importador masivo de precios de fábrica), aprobada por Jero
+            // 2026-12-03 en vez de una entrada nueva en el sidebar.
+            <Link
+              href="/catalogo/precios-china"
+              className="flex items-center gap-1.5 text-button text-text-muted border border-border hover:bg-bg-subtle px-4 py-2 rounded-lg flex-none"
+            >
+              <DollarSign size={16} /> Actualizar precios
+            </Link>
+          )}
+          {puedeEditar && (
+            // Única acción primaria de esta pantalla -- bg-action-primary (indigo).
+            <button
+              onClick={() => setMostrarNuevo(true)}
+              className="flex items-center gap-1.5 text-button text-on-action-primary bg-action-primary hover:bg-action-primary-hover px-4 py-2 rounded-lg flex-none"
+            >
+              <Plus size={16} /> Nuevo producto
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Filtros */}

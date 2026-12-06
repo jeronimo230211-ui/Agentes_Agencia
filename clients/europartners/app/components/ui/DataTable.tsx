@@ -20,6 +20,8 @@ interface DataTableProps<T> {
   loading?: boolean
   emptyMessage?: string
   onRowClick?: (row: T) => void
+  /** Clases extra por fila (ej. fondo sutil por estado) -- opcional, no rompe ningún uso existente. */
+  rowClassName?: (row: T) => string
 }
 
 const ALIGN_CLASS: Record<'left' | 'right' | 'center', string> = {
@@ -40,6 +42,7 @@ export default function DataTable<T>({
   loading,
   emptyMessage = 'No hay datos',
   onRowClick,
+  rowClassName,
 }: DataTableProps<T>) {
   return (
     <div className="bg-bg-surface rounded-xl border border-border overflow-x-auto">
@@ -75,7 +78,7 @@ export default function DataTable<T>({
               <tr
                 key={rowKey(row)}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}
-                className={`border-b border-border last:border-0 hover:bg-bg-subtle transition-colors ${onRowClick ? 'cursor-pointer' : ''}`}
+                className={`border-b border-border last:border-0 hover:bg-bg-subtle transition-colors ${onRowClick ? 'cursor-pointer' : ''} ${rowClassName ? rowClassName(row) : ''}`}
               >
                 {columns.map(col => (
                   <td key={col.key} className={`${ALIGN_CLASS[col.align ?? 'left']} px-4 py-3 ${col.cellClassName ?? ''}`}>
