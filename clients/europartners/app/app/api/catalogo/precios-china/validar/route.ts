@@ -15,8 +15,10 @@ interface FilaProductosDB {
   nombre: string
   precio_fob_usd: number | null
   estado: string
-  // Mismo motivo que en plantilla/route.ts: el cliente sin tipos generados
-  // infiere el embed por FK como array aunque en runtime sea un solo objeto.
+  // Se mantiene tipado como array solo para que coincida con lo que tsc
+  // infiere de la consulta (ver nota completa en FilaCatalogo de
+  // plantilla/route.ts). En runtime PostgREST devuelve un solo OBJETO --
+  // al consumirlo se castea al shape real y nunca se desempaqueta con [0].
   categoria: { nombre: string }[] | null
 }
 
@@ -64,14 +66,19 @@ export async function POST(req: NextRequest) {
         .select('id, codigo, nombre, precio_fob_usd, estado, categoria:categorias_producto(nombre)')
         .range(desde, hasta)
     )
-    catalogo = filas.map(f => ({
-      id: f.id,
-      codigo: f.codigo,
-      nombre: f.nombre,
-      precio_fob_usd: f.precio_fob_usd,
-      estado: f.estado,
-      categoria_nombre: f.categoria?.[0]?.nombre ?? null,
-    }))
+    catalogo = filas.map(f => {
+      // Cast al shape real (objeto), no al array que tsc infiere -- ver
+      // nota en FilaProductosDB.categoria arriba.
+      const categoria = f.categoria as unknown as { nombre: string } | null
+      return {
+        id: f.id,
+        codigo: f.codigo,
+        nombre: f.nombre,
+        precio_fob_usd: f.precio_fob_usd,
+        estado: f.estado,
+        categoria_nombre: categoria?.nombre ?? null,
+      }
+    })
   } catch (e) {
     // Regla de datos: nunca tragar un error de la BD.
     console.error('[precios-china/validar] error leyendo catálogo:', e)

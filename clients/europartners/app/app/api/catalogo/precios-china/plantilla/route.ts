@@ -10,12 +10,14 @@ interface FilaCatalogo {
   codigo: string
   nombre: string
   precio_fob_usd: number | null
-  // El cliente de Supabase sin tipos generados infiere cualquier embed por
-  // FK como array (no puede saber que categoria_id es many-to-one) -- en
-  // tiempo de ejecución Postgres/PostgREST sigue devolviendo un solo objeto
-  // por fila, igual que en el resto de rutas de productos (ver
-  // app/api/productos/route.ts). Se tipa como array para que coincida con
-  // lo que tsc infiere de verdad y se desempaqueta con [0] al mapear.
+  // El cliente de Supabase sin tipos generados infiere este embed many-to-one
+  // (categoria_id -> categorias_producto) como array -- se mantiene tipado
+  // así únicamente para que coincida con lo que tsc infiere de la consulta
+  // real y `fetchAllRows<FilaCatalogo>` compile. PERO en runtime PostgREST
+  // SIEMPRE devuelve un solo OBJETO para este embed (confirmado contra
+  // producción, mismo patrón que app/api/productos/route.ts y el frontend
+  // del catálogo -- `p.categoria?.nombre`). Al consumirlo se castea al shape
+  // real (ver abajo) y NUNCA se desempaqueta con [0] -- eso fue BUG-002.
   categoria: { nombre: string }[] | null
 }
 
@@ -79,13 +81,18 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'No se pudo generar la plantilla' }, { status: 500 })
   }
 
-  const filas = productos.map(p => [
-    p.codigo,
-    p.nombre,
-    p.categoria?.[0]?.nombre ?? '',
-    p.precio_fob_usd ?? '',
-    '', // PRECIO_CHINA_NUEVO -- vacía, la llena quien sube el archivo.
-  ])
+  const filas = productos.map(p => {
+    // Cast al shape real (objeto), no al array que tsc infiere -- ver nota
+    // en FilaCatalogo.categoria arriba.
+    const categoria = p.categoria as unknown as { nombre: string } | null
+    return [
+      p.codigo,
+      p.nombre,
+      categoria?.nombre ?? '',
+      p.precio_fob_usd ?? '',
+      '', // PRECIO_CHINA_NUEVO -- vacía, la llena quien sube el archivo.
+    ]
+  })
 
   const ws = XLSX.utils.aoa_to_sheet([[...COLUMNAS_PLANTILLA], ...filas])
   ws['!cols'] = [{ wch: 14 }, { wch: 38 }, { wch: 20 }, { wch: 18 }, { wch: 18 }]
