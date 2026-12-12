@@ -42,11 +42,13 @@ export async function GET(req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'Producto no encontrado' }, { status: 404 })
   }
 
-  // El join `categoria:categorias_producto(nombre)` vuelve como array
-  // (Supabase no infiere la relación 1-a-1 por FK en el tipo) — se
-  // normaliza al primer elemento antes de pasarlo a la plantilla.
-  const categoriaJoin = producto.categoria as unknown as { nombre: string }[] | null
-  const productoParaPdf = { ...producto, categoria: categoriaJoin?.[0] ?? null }
+  // El cliente de Supabase sin tipos generados infiere este embed
+  // many-to-one como array, pero en runtime PostgREST SIEMPRE devuelve un
+  // solo OBJETO (mismo patrón que app/api/catalogo/precios-china/plantilla
+  // y validar) -- se castea directo al shape real y NUNCA se desempaqueta
+  // con [0], eso fue BUG-002/BUG-003 (categoría siempre vacía en el PDF).
+  const categoria = producto.categoria as unknown as { nombre: string } | null
+  const productoParaPdf = { ...producto, categoria }
 
   // Igual que el PDF de proformas: se genera al vuelo en cada request, sin
   // cachear en Storage, para que nunca quede desactualizado frente a la
