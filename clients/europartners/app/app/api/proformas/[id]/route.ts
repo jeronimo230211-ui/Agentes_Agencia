@@ -264,20 +264,33 @@ async function recalcularTotales(supabase: ReturnType<typeof createRouteHandlerC
 
   const { data: proforma } = await supabase
     .from('proformas')
-    .select('parametros_precio_id, incoterm')
+    .select('parametros_precio_id, incoterm, total_flete_usd')
     .eq('id', proformaId)
     .single()
 
   const totalFob = (lineas || []).reduce((sum: number, l: { subtotal_cliente_usd?: number }) => sum + (l.subtotal_cliente_usd || 0), 0)
 
+  // El flete de una proforma CFR/CIF puede ser el real de ese embarque (ej.
+  // 3-0155 con 4875, 3-0156 con 4575), distinto del estándar de
+  // parametros_precio (3200). Antes se sobrescribía siempre con el estándar y
+  // cada guardado (p. ej. una "Corrección de datos") revertía el flete
+  // corregido (2026-12-12). Ahora se respeta el flete ya guardado y solo se
+  // cae al estándar cuando la proforma aún no tiene uno (null/0: proforma
+  // nueva, o recién pasada de FOB a CFR/CIF, donde este mismo método había
+  // dejado 0). FOB siempre es 0.
   let totalFlete = 0
-  if (proforma?.parametros_precio_id && proforma?.incoterm !== 'FOB') {
-    const { data: params } = await supabase
-      .from('parametros_precio')
-      .select('flete_usd')
-      .eq('id', proforma.parametros_precio_id)
-      .single()
-    totalFlete = params?.flete_usd || 0
+  if ((proforma?.incoterm || '').trim().toUpperCase() !== 'FOB') {
+    const fleteGuardado = Number(proforma?.total_flete_usd)
+    if (Number.isFinite(fleteGuardado) && fleteGuardado > 0) {
+      totalFlete = fleteGuardado
+    } else if (proforma?.parametros_precio_id) {
+      const { data: params } = await supabase
+        .from('parametros_precio')
+        .select('flete_usd')
+        .eq('id', proforma.parametros_precio_id)
+        .single()
+      totalFlete = params?.flete_usd || 0
+    }
   }
 
   await supabase
