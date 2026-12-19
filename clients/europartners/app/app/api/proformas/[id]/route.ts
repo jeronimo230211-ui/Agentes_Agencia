@@ -77,7 +77,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   const { data: current } = await supabase
     .from('proformas')
-    .select('estado, cliente_id, updated_at')
+    .select('estado, cliente_id, updated_at, incoterm')
     .eq('id', params.id)
     .single()
 
@@ -139,6 +139,14 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   }
 
+  // Cruzar la frontera FOB (FOB->CFR/CIF o CFR/CIF->FOB) invalida el flete
+  // guardado: en FOB es 0 por definición, no "0 explícito". Se deja en NULL
+  // ("sin definir") para que recalcularTotales aplique el estándar al pasar a
+  // CFR/CIF. Si el llamador manda total_flete_usd a propósito, manda él.
+  const incotermNuevo = typeof proformaData.incoterm === 'string' ? proformaData.incoterm : null
+  const cruzaFronteraFob = incotermNuevo !== null && esFob(incotermNuevo) !== esFob(current.incoterm)
+  if (cruzaFronteraFob && !('total_flete_usd' in proformaData)) proformaData.total_flete_usd = null
+
   // Actualizar proforma (campos estándar + financieros en un solo update)
   const { data, error } = await supabase
     .from('proformas')
@@ -194,9 +202,16 @@ export async function PUT(req: NextRequest, { params }: Params) {
         return NextResponse.json({ error: `No se pudieron guardar las líneas: ${errorInsert.message}` }, { status: 500 })
       }
     }
+  }
 
-    // Recalcular totales
-    await recalcularTotales(supabase, params.id)
+  // Recalcular totales. También cuando solo cambió el incoterm sin mandar
+  // líneas, para que total_cif_usd no quede desfasado del flete reseteado.
+  if (lineas !== undefined || cruzaFronteraFob) {
+    const errorTotales = await recalcularTotales(supabase, params.id)
+    if (errorTotales) {
+      console.error('[PUT /api/proformas/:id] recalcularTotales falló', { proforma_id: params.id, error: errorTotales })
+      return NextResponse.json({ error: errorTotales }, { status: 500 })
+    }
   }
 
   // Auditoría de la corrección (mismo patrón que cambiar-cliente/route.ts:
@@ -256,44 +271,54 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   return NextResponse.json({ ok: true })
 }
 
-async function recalcularTotales(supabase: ReturnType<typeof createRouteHandlerClient>, proformaId: string) {
-  const { data: lineas } = await supabase
+const esFob = (incoterm: string | null | undefined) => (incoterm || '').trim().toUpperCase() === 'FOB'
+
+// Devuelve un mensaje de error (o null si todo salió bien) para que el PUT
+// corte con 500 en vez de responder 200 con totales sin actualizar.
+async function recalcularTotales(supabase: ReturnType<typeof createRouteHandlerClient>, proformaId: string): Promise<string | null> {
+  const { data: lineas, error: errorLineas } = await supabase
     .from('proforma_lineas')
     .select('subtotal_cliente_usd')
     .eq('proforma_id', proformaId)
+  if (errorLineas) return `No se pudieron leer las líneas para recalcular: ${errorLineas.message}`
 
-  const { data: proforma } = await supabase
+  const { data: proforma, error: errorProforma } = await supabase
     .from('proformas')
     .select('parametros_precio_id, incoterm, total_flete_usd')
     .eq('id', proformaId)
     .single()
+  if (errorProforma) return `No se pudo leer la proforma para recalcular: ${errorProforma.message}`
 
   const totalFob = (lineas || []).reduce((sum: number, l: { subtotal_cliente_usd?: number }) => sum + (l.subtotal_cliente_usd || 0), 0)
 
-  // El flete de una proforma CFR/CIF puede ser el real de ese embarque (ej.
-  // 3-0155 con 4875, 3-0156 con 4575), distinto del estándar de
-  // parametros_precio (3200). Antes se sobrescribía siempre con el estándar y
-  // cada guardado (p. ej. una "Corrección de datos") revertía el flete
-  // corregido (2026-12-12). Ahora se respeta el flete ya guardado y solo se
-  // cae al estándar cuando la proforma aún no tiene uno (null/0: proforma
-  // nueva, o recién pasada de FOB a CFR/CIF, donde este mismo método había
-  // dejado 0). FOB siempre es 0.
+  // total_flete_usd distingue DOS estados en CFR/CIF:
+  //   NULL = "sin definir" -> se usa el flete estándar de parametros_precio
+  //          (proforma nueva, o recién pasada de FOB a CFR/CIF: el PUT lo
+  //          deja en NULL al cruzar la frontera FOB).
+  //   número (incluso 0) = valor explícito -> se respeta tal cual. Hay
+  //          proformas CIF con flete 0 a propósito (ej. 3-0139: el flete ya
+  //          va incluido en los precios, CIF = FOB) y otras con el flete real
+  //          del embarque (3-0155 con 4875, 3-0156 con 4575). Antes un 0 se
+  //          trataba como "sin definir" y le sumaba 3200 a 3-0139 al guardar
+  //          (2026-12-17); y antes de eso se pisaba siempre con el estándar
+  //          (2026-12-12). FOB siempre es 0.
   let totalFlete = 0
-  if ((proforma?.incoterm || '').trim().toUpperCase() !== 'FOB') {
-    const fleteGuardado = Number(proforma?.total_flete_usd)
-    if (Number.isFinite(fleteGuardado) && fleteGuardado > 0) {
-      totalFlete = fleteGuardado
+  if (!esFob(proforma?.incoterm)) {
+    const fleteGuardado = proforma?.total_flete_usd
+    if (fleteGuardado !== null && fleteGuardado !== undefined && Number.isFinite(Number(fleteGuardado)) && Number(fleteGuardado) >= 0) {
+      totalFlete = Number(fleteGuardado)
     } else if (proforma?.parametros_precio_id) {
-      const { data: params } = await supabase
+      const { data: params, error: errorParams } = await supabase
         .from('parametros_precio')
         .select('flete_usd')
         .eq('id', proforma.parametros_precio_id)
         .single()
+      if (errorParams) return `No se pudo leer el flete estándar: ${errorParams.message}`
       totalFlete = params?.flete_usd || 0
     }
   }
 
-  await supabase
+  const { error: errorUpdate } = await supabase
     .from('proformas')
     .update({
       total_fob_usd: totalFob,
@@ -301,4 +326,6 @@ async function recalcularTotales(supabase: ReturnType<typeof createRouteHandlerC
       total_cif_usd: totalFob + totalFlete,
     })
     .eq('id', proformaId)
+  if (errorUpdate) return `No se pudieron guardar los totales: ${errorUpdate.message}`
+  return null
 }
