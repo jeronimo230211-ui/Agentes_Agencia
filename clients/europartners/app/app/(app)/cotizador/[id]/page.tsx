@@ -1282,6 +1282,17 @@ export default function ProformaEditorPage({ params }: { params: { id: string } 
   }
 
   const totalFob = lineas.reduce((sum, l) => sum + ((l.precio_cliente_usd || 0) * (l.cantidad || 1)), 0)
+  // Mismo criterio que recalcularTotales() en app/api/proformas/[id]/route.ts:
+  // FOB no suma flete; CFR/CIF usan el flete guardado si es un número válido
+  // (incluido 0 explícito), si no caen al flete estándar de parametros_precio.
+  const esFob = (proforma?.incoterm || '').trim().toUpperCase() === 'FOB'
+  const fleteGuardado = proforma?.total_flete_usd
+  const totalFlete = esFob
+    ? 0
+    : (fleteGuardado !== null && fleteGuardado !== undefined && Number.isFinite(Number(fleteGuardado)) && Number(fleteGuardado) >= 0)
+      ? Number(fleteGuardado)
+      : (proforma?.parametros_precio?.flete_usd || 0)
+  const totalGeneral = totalFob + totalFlete
   // Estados "de transición" (previos a una aprobación) habilitan además los
   // botones de enviar a revisión / aprobar directo. 'aprobada' se puede
   // editar (para corregir datos ya aprobados sin reiniciar el flujo), pero
@@ -2214,7 +2225,10 @@ export default function ProformaEditorPage({ params }: { params: { id: string } 
           <div className="p-4 border-t border-border flex justify-end">
             <div className="text-right">
               <p className="text-sm text-text-muted">TOTAL {proforma.incoterm || 'FOB'}</p>
-              <p className="text-2xl font-bold text-text-heading">{formatUSD(totalFob)}</p>
+              <p className="text-2xl font-bold text-text-heading">{formatUSD(totalGeneral)}</p>
+              {totalFlete > 0 && (
+                <p className="text-xs text-text-subtle">(FOB {formatUSD(totalFob)} + flete {formatUSD(totalFlete)})</p>
+              )}
             </div>
           </div>
         )}
