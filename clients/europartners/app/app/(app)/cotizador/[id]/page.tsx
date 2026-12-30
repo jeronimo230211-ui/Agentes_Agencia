@@ -1165,6 +1165,10 @@ export default function ProformaEditorPage({ params }: { params: { id: string } 
         freight: proforma.freight,
         insurance: proforma.insurance,
         payment_terms: proforma.payment_terms,
+        // Flete real del embarque (editable en el campo junto al total) --
+        // null significa "sin definir", recalcularTotales() cae al estándar
+        // de parametros_precio; un número (incluso 0) se respeta tal cual.
+        total_flete_usd: proforma.total_flete_usd ?? null,
         // Solo se manda mientras el modo "Corrección de datos" está
         // activo -- es lo que le dice al backend que acepte el guardado
         // sobre una proforma 'enviada' y deje el evento de auditoría.
@@ -2222,13 +2226,37 @@ export default function ProformaEditorPage({ params }: { params: { id: string } 
         </ScrollFadeRight>
 
         {lineas.length > 0 && (
-          <div className="p-4 border-t border-border flex justify-end">
-            <div className="text-right">
-              <p className="text-sm text-text-muted">TOTAL {proforma.incoterm || 'FOB'}</p>
-              <p className="text-2xl font-bold text-text-heading">{formatUSD(totalGeneral)}</p>
-              {totalFlete > 0 && (
-                <p className="text-xs text-text-subtle">(FOB {formatUSD(totalFob)} + flete {formatUSD(totalFlete)})</p>
-              )}
+          <div className="p-4 border-t border-border">
+            {!esFob && (
+              <div className="flex justify-end items-center gap-2 mb-2">
+                <label htmlFor="flete-real-usd" className="text-xs text-text-subtle font-medium">Flete real (USD):</label>
+                {puedeEditar ? (
+                  <input
+                    id="flete-real-usd"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={proforma.total_flete_usd ?? ''}
+                    onChange={e => setProforma(prev => prev ? {
+                      ...prev,
+                      total_flete_usd: e.target.value === '' ? undefined : parseFloat(e.target.value),
+                    } : prev)}
+                    placeholder={`estándar ${formatUSD(proforma.parametros_precio?.flete_usd || 0)}`}
+                    className="bg-bg-surface w-36 border border-border rounded-lg px-2 py-1 text-sm text-right focus:outline-none focus:ring-1 focus:ring-focus-ring"
+                  />
+                ) : (
+                  <span className="text-sm text-text">{formatUSD(totalFlete)}</span>
+                )}
+              </div>
+            )}
+            <div className="flex justify-end">
+              <div className="text-right">
+                <p className="text-sm text-text-muted">TOTAL {proforma.incoterm || 'FOB'}</p>
+                <p className="text-2xl font-bold text-text-heading">{formatUSD(totalGeneral)}</p>
+                {totalFlete > 0 && (
+                  <p className="text-xs text-text-subtle">(FOB {formatUSD(totalFob)} + flete {formatUSD(totalFlete)})</p>
+                )}
+              </div>
             </div>
           </div>
         )}
